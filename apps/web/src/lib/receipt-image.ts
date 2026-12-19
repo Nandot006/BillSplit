@@ -1,9 +1,10 @@
 "use client";
 
 // Receipt photo preparation before upload (design.md §14): accept JPEG, PNG
-// and HEIC up to 10 MB, convert HEIC (iPhone photos) to JPEG - the Claude
-// API doesn't read HEIC - and shrink to ~2000px on the longest edge so
-// storage and the OCR payload stay small.
+// and HEIC up to 10 MB, convert HEIC (iPhone photos) to JPEG so every
+// receipt reaches the backend's OCR step in one widely supported format, and
+// shrink to ~2000px on the longest edge so storage and the OCR payload stay
+// small.
 
 import { createClient } from "./supabase/client";
 

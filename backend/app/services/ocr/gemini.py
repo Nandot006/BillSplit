@@ -1,18 +1,22 @@
-"""Claude API implementations of the OCR pipeline's two swappable steps
-(decision 2026-11-20, superseding design.md SS1's Google Cloud Vision +
-Gemini):
+"""Gemini API implementations of the OCR pipeline's two swappable steps
+(decision 2026-12-19: back to Google's free tier, replacing the paid API
+used since 2026-11-20):
 
-  - ClaudeReceiptOCRProvider (OCRProvider): receipt photo -> line items,
+  - GeminiReceiptOCRProvider (OCRProvider): receipt photo -> line items,
     merchant, tax, tip.
-  - ClaudeTaxonomyClassifier (TaxonomyClassifier): item names -> the fixed
+  - GeminiTaxonomyClassifier (TaxonomyClassifier): item names -> the fixed
     v1 taxonomy (design.md SS3).
 
-Both use structured outputs (a Pydantic schema the API is constrained to),
-so the response is always valid JSON of the right shape - no free-text
-parsing. The deterministic scorer still does all attribution (CLAUDE.md
-SS6); Claude only reads the receipt and tags items.
+Both use structured output (a Pydantic schema passed as response_schema),
+so the reply is JSON of the right shape - no free-text parsing. The
+deterministic scorer still does all attribution (CLAUDE.md SS6); Gemini
+only reads the receipt and tags items.
 
-The anthropic SDK client is built lazily (and can be injected), so this
+Free-tier note: Google may use free-tier prompts (including receipt photos)
+to improve its products, and the free tier has low rate limits. A rate-limit
+error is just another OCR failure: the bill falls back to manual entry.
+
+The google-genai client is built lazily (and can be injected), so this
 module imports fine without an API key and tests never hit the network.
 """
 
@@ -37,8 +41,8 @@ logger = logging.getLogger("billsplit.ocr")
 
 CENT = Decimal("0.01")
 
-# Formats the Claude API accepts for images. HEIC isn't one of them - the
-# web client converts HEIC to JPEG before upload (design.md SS14).
+# Image formats we send. The web client converts HEIC to JPEG before upload
+# (design.md SS14), so receipts arrive as JPEG; PNG/GIF/WebP are accepted too.
 _MAGIC_BYTES: list[tuple[bytes, str]] = [
     (b"\xff\xd8\xff", "image/jpeg"),
     (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -103,7 +107,7 @@ Rules:
 
 
 def receipt_extraction_to_ocr_result(extraction: ReceiptExtraction) -> OCRResult:
-    """Normalizes Claude's structured receipt read into the pipeline's
+    """Normalizes Gemini's structured receipt read into the pipeline's
     OCRResult. Kept separate from the API call so it's unit-testable
     against recorded responses (tests/fixtures/receipts/).
 
@@ -145,56 +149,74 @@ def receipt_extraction_to_ocr_result(extraction: ReceiptExtraction) -> OCRResult
 def _make_client(api_key: str | None) -> Any:
     if not api_key:
         return None
-    import anthropic
+    from google import genai
 
-    return anthropic.Anthropic(api_key=api_key, max_retries=2, timeout=90.0)
+    return genai.Client(api_key=api_key)
 
 
-class ClaudeReceiptOCRProvider(OCRProvider):
+def _json_config(schema: type[BaseModel]) -> Any:
+    from google.genai import types
+
+    return types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=schema,
+        temperature=0,
+    )
+
+
+def _parsed(response: Any, schema: type[BaseModel]) -> Any:
+    """response.parsed when the SDK filled it; otherwise validate the JSON
+    text ourselves (the SDK leaves parsed empty for some schemas)."""
+    parsed = getattr(response, "parsed", None)
+    if isinstance(parsed, schema):
+        return parsed
+    text = getattr(response, "text", None)
+    if not text:
+        return None
+    return schema.model_validate_json(text)
+
+
+def _usage(response: Any) -> tuple[Any, Any]:
+    usage = getattr(response, "usage_metadata", None)
+    return (
+        getattr(usage, "prompt_token_count", None),
+        getattr(usage, "candidates_token_count", None),
+    )
+
+
+class GeminiReceiptOCRProvider(OCRProvider):
     def __init__(self, client: Any = None, model: str | None = None):
-        self._client = client if client is not None else _make_client(settings.ANTHROPIC_API_KEY)
-        self._model = model or settings.CLAUDE_MODEL
+        self._client = client if client is not None else _make_client(settings.GEMINI_API_KEY)
+        self._model = model or settings.GEMINI_MODEL
 
     def extract(self, image_bytes: bytes) -> OCRResult:
         if self._client is None:
-            raise OCRProviderError("ANTHROPIC_API_KEY is not configured.")
+            raise OCRProviderError("GEMINI_API_KEY is not configured.")
 
         media_type = detect_image_media_type(image_bytes)
         if media_type is None:
             raise OCRProviderError("Unsupported image format (expected JPEG, PNG, GIF or WebP).")
 
-        import base64
+        from google.genai import types
 
         try:
-            response = self._client.messages.parse(
+            response = self._client.models.generate_content(
                 model=self._model,
-                max_tokens=8000,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image",
-                                "source": {
-                                    "type": "base64",
-                                    "media_type": media_type,
-                                    "data": base64.standard_b64encode(image_bytes).decode(),
-                                },
-                            },
-                            {"type": "text", "text": RECEIPT_PROMPT},
-                        ],
-                    }
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=media_type),
+                    RECEIPT_PROMPT,
                 ],
-                output_format=ReceiptExtraction,
+                config=_json_config(ReceiptExtraction),
             )
-        except Exception as exc:  # network, auth, rate limit, refusal, validation
-            raise OCRProviderError(f"Claude receipt read failed: {exc}") from exc
+            extraction = _parsed(response, ReceiptExtraction)
+        except Exception as exc:  # network, auth, rate limit, safety block, bad JSON
+            raise OCRProviderError(f"Gemini receipt read failed: {exc}") from exc
 
-        extraction = response.parsed_output
         if extraction is None:
-            raise OCRProviderError("Claude returned no structured receipt output.")
+            raise OCRProviderError("Gemini returned no structured receipt output.")
 
         result = receipt_extraction_to_ocr_result(extraction)
+        input_tokens, output_tokens = _usage(response)
         logger.info(
             "ocr.receipt_read model=%s is_receipt=%s raw_lines=%d kept_items=%d "
             "tax=%s tip=%s input_tokens=%s output_tokens=%s",
@@ -204,8 +226,8 @@ class ClaudeReceiptOCRProvider(OCRProvider):
             len(result.line_items),
             result.tax_total,
             result.tip_total,
-            getattr(response.usage, "input_tokens", None),
-            getattr(response.usage, "output_tokens", None),
+            input_tokens,
+            output_tokens,
         )
         return result
 
@@ -266,10 +288,10 @@ def tag_batch_to_classifications(
     return results
 
 
-class ClaudeTaxonomyClassifier(TaxonomyClassifier):
+class GeminiTaxonomyClassifier(TaxonomyClassifier):
     def __init__(self, client: Any = None, model: str | None = None):
-        self._client = client if client is not None else _make_client(settings.ANTHROPIC_API_KEY)
-        self._model = model or settings.CLAUDE_MODEL
+        self._client = client if client is not None else _make_client(settings.GEMINI_API_KEY)
+        self._model = model or settings.GEMINI_MODEL
 
     def classify(self, item_name: str) -> TaxonomyClassification:
         result = self.classify_many([item_name])[0]
@@ -281,20 +303,19 @@ class ClaudeTaxonomyClassifier(TaxonomyClassifier):
         if not item_names:
             return []
         if self._client is None:
-            raise TaxonomyClassificationError("ANTHROPIC_API_KEY is not configured.")
+            raise TaxonomyClassificationError("GEMINI_API_KEY is not configured.")
         try:
-            response = self._client.messages.parse(
+            response = self._client.models.generate_content(
                 model=self._model,
-                max_tokens=8000,
-                messages=[{"role": "user", "content": build_taxonomy_prompt(item_names)}],
-                output_format=ItemTagsBatch,
+                contents=build_taxonomy_prompt(item_names),
+                config=_json_config(ItemTagsBatch),
             )
+            batch = _parsed(response, ItemTagsBatch)
         except Exception as exc:
-            raise TaxonomyClassificationError(f"Claude taxonomy call failed: {exc}") from exc
+            raise TaxonomyClassificationError(f"Gemini taxonomy call failed: {exc}") from exc
 
-        batch = response.parsed_output
         if batch is None:
-            raise TaxonomyClassificationError("Claude returned no structured taxonomy output.")
+            raise TaxonomyClassificationError("Gemini returned no structured taxonomy output.")
         results = tag_batch_to_classifications(batch, len(item_names))
         logger.info(
             "ocr.taxonomy model=%s items=%d tagged=%d",

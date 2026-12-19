@@ -9,7 +9,7 @@ from app.models.bill_item import BillItem
 from app.models.bill_item_tags import BillItemDietaryFlag, BillItemFlavorTag
 from app.services.bills import recompute_bill_totals
 from app.services.ocr.base import OCRProvider, OCRProviderError
-from app.services.ocr.claude import ClaudeReceiptOCRProvider, ClaudeTaxonomyClassifier
+from app.services.ocr.gemini import GeminiReceiptOCRProvider, GeminiTaxonomyClassifier
 from app.services.ocr.taxonomy_classifier import (
     TaxonomyClassification,
     TaxonomyClassificationError,
@@ -149,7 +149,7 @@ def run_bill_processing_job(bill_id: uuid.UUID) -> None:
             _fall_back_to_manual_entry(db, bill)
             return
 
-        process_bill(db, bill, image_bytes, ClaudeReceiptOCRProvider(), ClaudeTaxonomyClassifier())
+        process_bill(db, bill, image_bytes, GeminiReceiptOCRProvider(), GeminiTaxonomyClassifier())
     except Exception:
         # Never leave a bill stuck in processing because of an unexpected
         # bug - log it and hand the bill to manual entry.

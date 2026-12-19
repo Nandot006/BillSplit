@@ -68,7 +68,7 @@ See `buildguide.md` for the full, current block lists for each phase — that do
 | Database | PostgreSQL, hosted on **Supabase** (confirmed provider) |
 | Image storage | Supabase Storage, private `bill-images` bucket (see `supabase/setup.sql`) |
 | Auth | Supabase Auth; the backend verifies both legacy HS256 and asymmetric (JWKS) tokens |
-| Receipt OCR + item tagging | Claude API, `claude-haiku-5-5` (decision log 2026-11-20) |
+| Receipt OCR + item tagging | Gemini API free tier, `gemini-3.1-flash-lite` (decision log 2026-12-19) |
 | Hosting | Web → Vercel · Backend → **Render (free plan)** · DB → Supabase · Mobile → Expo EAS |
 
 These are accepted defaults, not open questions. If a real blocker forces a change, update `architecture.md` and this file in the same session — don't silently drift onto a different stack.
@@ -79,7 +79,7 @@ These are accepted defaults, not open questions. If a real blocker forces a chan
 
 All confirmed explicitly with the developer before any code was written:
 
-- **OCR + taxonomy tagging run on the Claude API** (`claude-haiku-5-5`), replacing Google Cloud Vision + Gemini. Still behind the `OCRProvider` / `TaxonomyClassifier` interfaces (`backend/app/services/ocr/claude.py`).
+- ~~OCR + taxonomy tagging run on the Claude API (`claude-haiku-5-5`)~~ - superseded 2026-12-19, see below.
 - **Backend hosting: Render free plan.** It sleeps after ~15 min idle and takes ~1 min to wake; accepted. Migrations run at the start of the Render start command (`render.yaml`) because pre-deploy commands are paid-only and the developer's Windows machine blocks the psycopg2 DLL.
 - **Per-bill participants.** A bill records who was actually there (`bill_participants`). Predictions, tax/tip, and settlement use participants, not the whole group; a person can be removed from just one bill.
 - **Shared items** via `PUT /bills/{id}/items/{item_id}/assignees` (design.md §7).
@@ -87,6 +87,11 @@ All confirmed explicitly with the developer before any code was written:
 - **Items are editable during `needs_review`** (add/edit/delete), locked from `open` on.
 - **Token verification accepts both** legacy HS256 secrets and asymmetric JWKS-signed tokens.
 - **`no-alcohol` only excludes alcoholic drinks** - not every item lacking a `no-alcohol` tag. Other dietary restrictions stay strict (design.md §6).
+
+## 5b. Decision log — 2026-12-19
+
+- **OCR + taxonomy tagging moved back to Google's free tier: Gemini for both** (`gemini-3.1-flash-lite`, set by `GEMINI_MODEL`), replacing the Claude API. One free API key from Google AI Studio, no card. The Claude provider and the `anthropic` package were removed. Still behind the `OCRProvider` / `TaxonomyClassifier` interfaces (`backend/app/services/ocr/gemini.py`), same structured-output schemas and prompts.
+- Accepted trade-offs of the free tier: per-minute/per-day request caps (a rate-limited receipt falls back to manual entry), and Google may use free-tier inputs, including receipt photos, to improve its products.
 
 ## 6. Prediction approach — note the override
 
@@ -183,7 +188,7 @@ These aren't decided anywhere else in the project yet — they're sensible defau
 
 Per `buildguide.md`, no build-sequencing decisions are open. The following implementation-detail decisions from `architecture.md` §9 remain open and should be resolved when that part of the code is reached, then recorded back into `architecture.md`:
 
-- Which OCR provider to start with, and its free-tier limits. (Resolved in `design.md` §1: Claude API, superseding Google Cloud Vision on 2026-11-20.)
+- Which OCR provider to start with, and its free-tier limits. (Resolved in `design.md` §1: Gemini API free tier since 2026-12-19; the Claude API was used 2026-11-20 to 2026-12-19.)
 - Managed auth provider vs. hand-rolled JWT. (Resolved in `design.md` §1: Supabase Auth.)
 - When to introduce a real task queue vs. FastAPI `BackgroundTasks`. (Resolved in `design.md` §1: `BackgroundTasks` for v1.)
 

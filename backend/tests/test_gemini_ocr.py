@@ -1,6 +1,6 @@
-"""Claude-backed OCR + taxonomy (app/services/ocr/claude.py), plus the
+"""Gemini-backed OCR + taxonomy (app/services/ocr/gemini.py), plus the
 receipt regression fixtures in tests/fixtures/receipts/. A fake client
-stands in for the anthropic SDK, so nothing here touches the network."""
+stands in for the google-genai SDK, so nothing here touches the network."""
 
 import json
 import uuid
@@ -15,9 +15,9 @@ from app.models.group import Group
 from app.models.taxonomy import BaseType, DietaryFlag, FlavorTag
 from app.models.user import User
 from app.services.ocr.base import OCRProviderError
-from app.services.ocr.claude import (
-    ClaudeReceiptOCRProvider,
-    ClaudeTaxonomyClassifier,
+from app.services.ocr.gemini import (
+    GeminiReceiptOCRProvider,
+    GeminiTaxonomyClassifier,
     ItemTags,
     ItemTagsBatch,
     ReceiptExtraction,
@@ -35,25 +35,32 @@ JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
 
-class FakeMessages:
-    def __init__(self, outputs=None, error=None):
+class FakeModels:
+    """Stands in for google.genai's client.models. `outputs` are the
+    Pydantic objects the API would return; each is served both as
+    response.parsed and as response.text (JSON), like the real SDK."""
+
+    def __init__(self, outputs=None, error=None, parsed_empty=False):
         self.outputs = list(outputs or [])
         self.error = error
+        self.parsed_empty = parsed_empty
         self.calls = []
 
-    def parse(self, **kwargs):
+    def generate_content(self, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
         output = self.outputs.pop(0)
         return SimpleNamespace(
-            parsed_output=output, usage=SimpleNamespace(input_tokens=1, output_tokens=1)
+            parsed=None if self.parsed_empty else output,
+            text=output.model_dump_json(),
+            usage_metadata=SimpleNamespace(prompt_token_count=1, candidates_token_count=1),
         )
 
 
 class FakeClient:
-    def __init__(self, outputs=None, error=None):
-        self.messages = FakeMessages(outputs, error)
+    def __init__(self, outputs=None, error=None, parsed_empty=False):
+        self.models = FakeModels(outputs, error, parsed_empty)
 
 
 def _load(path: Path) -> dict:
@@ -70,7 +77,7 @@ def _money(value):
 @pytest.mark.parametrize("fixture_path", FIXTURES, ids=lambda p: p.stem)
 def test_receipt_fixture_normalizes_as_expected(fixture_path):
     fixture = _load(fixture_path)
-    extraction = ReceiptExtraction.model_validate(fixture["claude_response"])
+    extraction = ReceiptExtraction.model_validate(fixture["model_response"])
     expected = fixture["expected"]
 
     result = receipt_extraction_to_ocr_result(extraction)
@@ -98,7 +105,7 @@ def test_receipt_fixture_through_full_pipeline(fixture_path, db_session_factory)
     db.add(bill)
     db.commit()
 
-    receipt_client = FakeClient([ReceiptExtraction.model_validate(fixture["claude_response"])])
+    receipt_client = FakeClient([ReceiptExtraction.model_validate(fixture["model_response"])])
     item_count = len(expected["items"])
     taxonomy_client = FakeClient(
         [
@@ -115,8 +122,8 @@ def test_receipt_fixture_through_full_pipeline(fixture_path, db_session_factory)
         db,
         bill,
         JPEG_BYTES,
-        ClaudeReceiptOCRProvider(client=receipt_client, model="test-model"),
-        ClaudeTaxonomyClassifier(client=taxonomy_client, model="test-model"),
+        GeminiReceiptOCRProvider(client=receipt_client, model="test-model"),
+        GeminiTaxonomyClassifier(client=taxonomy_client, model="test-model"),
     )
     db.refresh(bill)
 
@@ -131,11 +138,11 @@ def test_receipt_fixture_through_full_pipeline(fixture_path, db_session_factory)
     else:
         assert bill.status == BillStatus.NEEDS_MANUAL_ENTRY
         assert bill.items == []
-        assert taxonomy_client.messages.calls == []  # no items -> no tagging call
+        assert taxonomy_client.models.calls == []  # no items -> no tagging call
     db.close()
 
 
-# --- ClaudeReceiptOCRProvider ------------------------------------------------
+# --- GeminiReceiptOCRProvider ------------------------------------------------
 
 
 def test_detect_image_media_type():
@@ -148,38 +155,48 @@ def test_detect_image_media_type():
 
 def test_receipt_provider_sends_image_and_schema():
     client = FakeClient([ReceiptExtraction(is_receipt=True, items=[])])
-    ClaudeReceiptOCRProvider(client=client, model="claude-haiku-5-5").extract(PNG_BYTES)
+    GeminiReceiptOCRProvider(client=client, model="gemini-3.1-flash-lite").extract(PNG_BYTES)
 
-    call = client.messages.calls[0]
-    assert call["model"] == "claude-haiku-5-5"
-    assert call["output_format"] is ReceiptExtraction
-    image_block = call["messages"][0]["content"][0]
-    assert image_block["type"] == "image"
-    assert image_block["source"]["media_type"] == "image/png"
+    call = client.models.calls[0]
+    assert call["model"] == "gemini-3.1-flash-lite"
+    assert call["config"].response_schema is ReceiptExtraction
+    assert call["config"].response_mime_type == "application/json"
+    image_part = call["contents"][0]
+    assert image_part.inline_data.mime_type == "image/png"
+    assert image_part.inline_data.data == PNG_BYTES
+
+
+def test_receipt_provider_falls_back_to_json_text_when_parsed_is_empty():
+    receipt = ReceiptExtraction(
+        is_receipt=True, items=[{"name": "Tea", "quantity": 1, "line_total": 20.0}]
+    )
+    client = FakeClient([receipt], parsed_empty=True)
+    result = GeminiReceiptOCRProvider(client=client).extract(JPEG_BYTES)
+    assert [(i.parsed_name, i.price) for i in result.line_items] == [("Tea", Decimal("20.00"))]
 
 
 def test_receipt_provider_rejects_unsupported_format_without_calling_api():
     client = FakeClient()
     with pytest.raises(OCRProviderError):
-        ClaudeReceiptOCRProvider(client=client).extract(b"not an image")
-    assert client.messages.calls == []
+        GeminiReceiptOCRProvider(client=client).extract(b"not an image")
+    assert client.models.calls == []
 
 
 def test_receipt_provider_wraps_api_errors():
     client = FakeClient(error=RuntimeError("rate limited"))
     with pytest.raises(OCRProviderError):
-        ClaudeReceiptOCRProvider(client=client).extract(JPEG_BYTES)
+        GeminiReceiptOCRProvider(client=client).extract(JPEG_BYTES)
 
 
 def test_receipt_provider_without_api_key_raises(monkeypatch):
-    import app.services.ocr.claude as claude_module
+    import app.services.ocr.gemini as gemini_module
 
-    monkeypatch.setattr(claude_module.settings, "ANTHROPIC_API_KEY", None)
+    monkeypatch.setattr(gemini_module.settings, "GEMINI_API_KEY", None)
     with pytest.raises(OCRProviderError):
-        ClaudeReceiptOCRProvider().extract(JPEG_BYTES)
+        GeminiReceiptOCRProvider().extract(JPEG_BYTES)
 
 
-# --- ClaudeTaxonomyClassifier ------------------------------------------------
+# --- GeminiTaxonomyClassifier ------------------------------------------------
 
 
 def test_taxonomy_prompt_numbers_items():
@@ -211,11 +228,11 @@ def test_classify_many_is_one_call_and_maps_by_index():
         ]
     )
     client = FakeClient([batch])
-    results = ClaudeTaxonomyClassifier(client=client).classify_many(
+    results = GeminiTaxonomyClassifier(client=client).classify_many(
         ["Masala Dosa", "Filter Coffee", "Unreadable"]
     )
 
-    assert len(client.messages.calls) == 1
+    assert len(client.models.calls) == 1
     assert results[0].base_type == BaseType.ENTREE
     assert results[0].dietary_flags == [DietaryFlag.VEGETARIAN]
     assert results[1].base_type == BaseType.DRINK_NON_ALCOHOLIC
@@ -226,13 +243,13 @@ def test_classify_many_is_one_call_and_maps_by_index():
 def test_classify_many_wraps_api_errors():
     client = FakeClient(error=RuntimeError("boom"))
     with pytest.raises(TaxonomyClassificationError):
-        ClaudeTaxonomyClassifier(client=client).classify_many(["Tea"])
+        GeminiTaxonomyClassifier(client=client).classify_many(["Tea"])
 
 
 def test_classify_many_empty_input_makes_no_call():
     client = FakeClient()
-    assert ClaudeTaxonomyClassifier(client=client).classify_many([]) == []
-    assert client.messages.calls == []
+    assert GeminiTaxonomyClassifier(client=client).classify_many([]) == []
+    assert client.models.calls == []
 
 
 def test_whole_batch_failure_still_creates_untagged_items(db_session_factory):
@@ -255,8 +272,8 @@ def test_whole_batch_failure_still_creates_untagged_items(db_session_factory):
         db,
         bill,
         JPEG_BYTES,
-        ClaudeReceiptOCRProvider(client=FakeClient([receipt])),
-        ClaudeTaxonomyClassifier(client=FakeClient(error=RuntimeError("down"))),
+        GeminiReceiptOCRProvider(client=FakeClient([receipt])),
+        GeminiTaxonomyClassifier(client=FakeClient(error=RuntimeError("down"))),
     )
     db.refresh(bill)
     assert bill.status == BillStatus.NEEDS_REVIEW
@@ -268,7 +285,7 @@ def test_whole_batch_failure_still_creates_untagged_items(db_session_factory):
 
 def test_switch_to_manual_entry_during_ocr_discards_result(db_session_factory):
     """design.md SS13: manual entry is always available on a bill stuck in
-    processing. If the user switches while Claude is still reading the
+    processing. If the user switches while Gemini is still reading the
     receipt, the late OCR result must not overwrite their choice."""
     db = db_session_factory()
     user = User(id=uuid.uuid4(), email="u@example.com")
@@ -282,7 +299,7 @@ def test_switch_to_manual_entry_during_ocr_discards_result(db_session_factory):
     db.commit()
     bill_id = bill.id
 
-    class SwitchingProvider(ClaudeReceiptOCRProvider):
+    class SwitchingProvider(GeminiReceiptOCRProvider):
         def extract(self, image_bytes):
             other = db_session_factory()
             other.get(Bill, bill_id).status = BillStatus.NEEDS_MANUAL_ENTRY
@@ -295,7 +312,7 @@ def test_switch_to_manual_entry_during_ocr_discards_result(db_session_factory):
             )
 
     process_bill(
-        db, bill, JPEG_BYTES, SwitchingProvider(client=FakeClient()), ClaudeTaxonomyClassifier()
+        db, bill, JPEG_BYTES, SwitchingProvider(client=FakeClient()), GeminiTaxonomyClassifier()
     )
     db.refresh(bill)
     assert bill.status == BillStatus.NEEDS_MANUAL_ENTRY

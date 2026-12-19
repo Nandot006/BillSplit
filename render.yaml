@@ -32,10 +32,11 @@ services:
       # legacy shared JWT secret. Leave blank for asymmetric signing keys.
       - key: SUPABASE_JWT_SECRET
         sync: false
-      - key: ANTHROPIC_API_KEY
+      # Google AI Studio -> Get API key (free tier, no card).
+      - key: GEMINI_API_KEY
         sync: false
-      - key: CLAUDE_MODEL
-        value: claude-haiku-5-5
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
       # Your Vercel URL(s), comma-separated, e.g. https://billsplit.vercel.app
       - key: CORS_ORIGINS
         sync: false

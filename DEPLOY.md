@@ -7,7 +7,7 @@ Three services, set up in this order (each step needs a URL from the one before)
 | Database, logins, receipt photos | Supabase (your existing project) | Free plan |
 | Backend API (`backend/`) | Render, free plan, from `render.yaml` | Free (sleeps after 15 min idle, ~1 min to wake) |
 | Web app (`apps/web/`) | Vercel | Free (Hobby) |
-| Receipt reading | Claude API, `claude-haiku-5-5` | Paid per receipt - a few paise each |
+| Receipt reading | Gemini API, `gemini-3.1-flash-lite` | Free tier (no card). Limited requests per minute/day; Google may use free-tier inputs, including receipt photos, to improve its products |
 
 Keys go into dashboards and your local `.env` files only - never into git or a chat.
 
@@ -15,18 +15,14 @@ Keys go into dashboards and your local `.env` files only - never into git or a c
 
 ## 0. Push the code
 
-From your own terminal, in the repo folder:
+From your own terminal, in the repo folder, push whatever is committed:
 
 ```bash
-git status          # review what changed
-git add -A
-git commit -m "Finish web app; Claude OCR; per-bill participants; deploy config"
+git status          # should say "nothing to commit"
 git push
 ```
 
-`git add -A` also records two files that were deleted on purpose:
-`backend/app/services/ocr/google_vision.py` (replaced by Claude) and
-`apps/web/src/app/dashboard/page.tsx` (moved to `apps/web/src/app/(app)/dashboard/`).
+Render and Vercel deploy from GitHub, so they only see what's pushed.
 
 ## 1. Supabase
 
@@ -46,14 +42,25 @@ git push
    Use **Session pooler**, not "Direct connection" - the direct host is IPv6-only
    and Render can't reach it.
 
-## 2. Claude API key
+## 2. Gemini API key (free)
 
-1. Sign in at the Claude Console (console.anthropic.com), add billing credit.
-2. **API keys → Create key**, name it `billsplit-render`, copy it.
-3. Recommended: set a monthly spend limit under **Limits**, so a bug or abuse can't
-   run up a bill.
+1. Go to Google AI Studio (aistudio.google.com) and sign in with a Google account.
+2. **Get API key → Create API key** (it can create a Google Cloud project for you).
+   No card is needed for the free tier.
+3. Copy the key.
+
+Free tier, so worth knowing: requests per minute and per day are capped (a receipt
+uses 2 requests), and Google may use what you send on the free tier - including
+receipt photos - to improve its products. If you hit the cap, that bill falls back
+to typing the items in; nothing breaks. Turning on billing for the key's project
+lifts both, if you ever need it.
 
 ## 3. Render (backend)
+
+> Already created the Render service with the earlier Claude setup? In
+> **billsplit-api → Environment**, add `GEMINI_API_KEY` (and `GEMINI_MODEL` =
+> `gemini-3.1-flash-lite`), delete `ANTHROPIC_API_KEY` and `CLAUDE_MODEL`, and
+> save. Otherwise continue below.
 
 1. render.com → sign in with GitHub → **New → Blueprint** → pick `Nandot006/BillSplit`.
    Render finds `render.yaml` and proposes the `billsplit-api` service on the free plan.
@@ -65,7 +72,7 @@ git push
    | `SUPABASE_URL` | Project URL from 1.2 |
    | `SUPABASE_SERVICE_ROLE_KEY` | service_role key from 1.2 |
    | `SUPABASE_JWT_SECRET` | legacy JWT secret from 1.3, **or leave empty** |
-   | `ANTHROPIC_API_KEY` | from step 2 |
+   | `GEMINI_API_KEY` | from step 2 |
    | `CORS_ORIGINS` | `http://localhost:3000` for now - updated in step 5 |
 
 3. **Apply**. The first build takes a few minutes. In **Logs** you should see

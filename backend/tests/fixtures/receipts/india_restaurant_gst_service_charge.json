@@ -1,6 +1,6 @@
 {
   "description": "Synthetic. Indian restaurant bill: CGST + SGST lines summed into tax, service charge treated as tip, a 2x line that divides evenly, a 3x line that doesn't, and a zero-priced complimentary line that is dropped.",
-  "claude_response": {
+  "model_response": {
     "is_receipt": true,
     "merchant_name": "  Annapoorna Gowrishankar ",
     "items": [

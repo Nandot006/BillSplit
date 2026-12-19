@@ -1,6 +1,6 @@
 {
-  "description": "Synthetic. A photo that isn't a receipt: Claude reports is_receipt=false, so the pipeline must produce no items (and the bill falls back to manual entry).",
-  "claude_response": {
+  "description": "Synthetic. A photo that isn't a receipt: the model reports is_receipt=false, so the pipeline must produce no items (and the bill falls back to manual entry).",
+  "model_response": {
     "is_receipt": false,
     "merchant_name": null,
     "items": [],

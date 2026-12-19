@@ -18,7 +18,7 @@ from app.services.ocr.taxonomy_classifier import (
 )
 from tests.bill_helpers import add_whole_group_as_participants
 
-# Provider-specific parsing (Claude) is covered in tests/test_claude_ocr.py.
+# Provider-specific parsing (Gemini) is covered in tests/test_gemini_ocr.py.
 # This file covers the provider-agnostic pipeline with fakes.
 
 

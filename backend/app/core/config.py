@@ -15,12 +15,11 @@ class Settings(BaseSettings):
     # short-lived signed URLs so group members can view a bill's receipt.
     SUPABASE_SERVICE_ROLE_KEY: str | None = None
     # Receipt OCR + OCR-text -> taxonomy classification both run on the
-    # Claude API (decision 2026-11-20, superseding design.md SS1's Google
-    # Cloud Vision + Gemini). Optional at the settings level so the app still
-    # boots without it - a bill uploaded while it's unset simply falls back
-    # to needs_manual_entry (design.md SS13).
-    ANTHROPIC_API_KEY: str | None = None
-    CLAUDE_MODEL: str = "claude-haiku-5-5"
+    # Gemini API free tier (decision 2026-12-19). Optional at the settings
+    # level so the app still boots without it - a bill uploaded while it's
+    # unset simply falls back to needs_manual_entry (design.md SS13).
+    GEMINI_API_KEY: str | None = None
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     # Comma-separated list of browser origins allowed to call this API
     # (e.g. "https://billsplit.vercel.app,http://localhost:3000").
     CORS_ORIGINS: str = "http://localhost:3000"
